@@ -393,8 +393,7 @@ pub async fn admin_offers(
         .await
         .map_err(|_| db_err())?;
     let rows = sqlx::query(
-        "SELECT id, mortgage_id, lender_id, broker_id, status, term_years, rate_type, \
-                interest_rate, net_rate \
+        "SELECT id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, notes \
          FROM offers.offers WHERE env_id = $1 ORDER BY updated_at DESC LIMIT 200",
     )
     .bind(env_id)
@@ -409,16 +408,20 @@ pub async fn admin_offers(
             let mortgage_id: Uuid = row.get("mortgage_id");
             let lender_id: Uuid = row.get("lender_id");
             let broker_id: Uuid = row.get("broker_id");
+            let rates: serde_json::Value = row.get("rates");
+            let types: serde_json::Value = row.get("types");
             serde_json::json!({
                 "id": id.to_string(),
                 "mortgage_id": mortgage_id.to_string(),
                 "lender_id": lender_id.to_string(),
                 "broker_id": broker_id.to_string(),
                 "status": row.get::<String, _>("status"),
-                "term_years": row.get::<i32, _>("term_years"),
-                "rate_type": row.get::<String, _>("rate_type"),
-                "interest_rate": row.get::<f64, _>("interest_rate"),
-                "net_rate": row.get::<f64, _>("net_rate"),
+                "term": types.get("term"),
+                "rate_type": types.get("rate_type"),
+                "frequency": types.get("frequency"),
+                "interest": rates.get("interest"),
+                "net": rates.get("net"),
+                "notes": row.get::<String, _>("notes"),
             })
         })
         .collect();
@@ -450,31 +453,36 @@ pub async fn admin_create_offer(
         Uuid::parse_str(&raw)
             .map_err(|_| (StatusCode::BAD_REQUEST, format!("{key} must be a UUID")))
     };
-    let int_field = |key: &str| -> Result<i32, (StatusCode, String)> {
-        let raw = text_value(&body[key])
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("{key} is required")))?;
-        raw.replace(',', "")
-            .parse::<i32>()
-            .map_err(|_| (StatusCode::BAD_REQUEST, format!("{key} must be an integer")))
-    };
     let request = crate::handlers::OfferBody {
         mortgage_id: uuid_field("mortgage_id")?,
         lender_id: uuid_field("lender_id")?,
         broker_id: uuid_field("broker_id")?,
-        term_years: int_field("term_years")?,
-        rate_type: text_value(&body["rate_type"])
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, "rate_type is required".to_string()))?,
-        frequency: text_value(&body["frequency"])
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, "frequency is required".to_string()))?,
-        amortization_years: int_field("amortization_years")?,
-        interest_rate: float_value(&body["interest_rate"])
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, "interest_rate is required".to_string()))?,
-        net_rate: float_value(&body["net_rate"])
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, "net_rate is required".to_string()))?,
-        lender_contact_name: text_value(&body["lender_contact_name"]),
-        lender_contact_email: text_value(&body["lender_contact_email"]),
-        broker_contact_name: text_value(&body["broker_contact_name"]),
-        broker_contact_email: text_value(&body["broker_contact_email"]),
+        contacts: Some(crate::handlers::Contacts {
+            broker: crate::handlers::Contact {
+                name: text_value(&body["broker_contact_name"]),
+                email: text_value(&body["broker_contact_email"]),
+                ..Default::default()
+            },
+            lender: crate::handlers::Contact {
+                name: text_value(&body["lender_contact_name"]),
+                email: text_value(&body["lender_contact_email"]),
+                ..Default::default()
+            },
+        }),
+        rates: Some(crate::handlers::Rates {
+            interest: float_value(&body["interest_rate"]),
+            net: float_value(&body["net_rate"]),
+            ..Default::default()
+        }),
+        types: Some(crate::handlers::Types {
+            term: float_value(&body["term_years"]),
+            rate_type: text_value(&body["rate_type"]),
+            frequency: text_value(&body["frequency"]),
+            amortization: float_value(&body["amortization_years"]).map(|v| v as i32),
+            ..Default::default()
+        }),
+        notes: text_value(&body["notes"]),
+        stop_on: None,
     };
     let _ = crate::handlers::create_offer(State(state), headers, Json(request)).await?;
     Ok(Json(AdminUiResponse::redirect("offers")))

@@ -6,8 +6,9 @@
 //! Service self-registration data for Lend8:Offers (`DESIGN.md` §8).
 
 use sentin8::registration::{
-    AdminScope, AdminUi, AdminUiPage, ErrorCode, M2mGrant, PgRole, PolicySetDecl, Registration,
-    SqlMigration,
+    AdminScope, AdminUi, AdminUiPage, ErrorCode, EventTriggerDecl, M2mGrant, PgRole,
+    PolicySetDecl, Registration,
+    ScheduleDecl, SqlMigration,
 };
 
 const PG_ROLES: &[PgRole] = &[PgRole {
@@ -26,7 +27,8 @@ const M2M_GRANTS: &[M2mGrant] = &[
             "sentin8:bus:consume",
             "sentin8:stat:measure",
             "lend8:offers:admin",
-        ],
+        
+            "sentin8:post:write",],
     },
     M2mGrant {
         workload: "offers",
@@ -130,6 +132,28 @@ const ERROR_CODES: &[ErrorCode] = &[
     },
 ];
 
+const SCHEDULES: &[ScheduleDecl] = &[ScheduleDecl {
+    schedule_type: "lend8-offers-expiry",
+    cron_expression: "0 3 * * *",
+    timezone: "UTC",
+    target_config: "{\"internalPath\": \"/v1/internal\"}",
+    max_retries: 3,
+}];
+
+static EVENT_TRIGGERS: std::sync::LazyLock<Vec<EventTriggerDecl>> =
+    std::sync::LazyLock::new(|| {
+        vec![EventTriggerDecl {
+            event_type: "lend8:mortgages:mortgage:status",
+            target: serde_json::json!({
+                "kind": "direct",
+                "service": "lend8:offers",
+                "consumer_group": "lend8:offers:events"
+            }),
+            consumer_group: "lend8:offers:events",
+            retry: serde_json::json!({ "max_retries": 3, "backoff": "exponential" }),
+        }]
+    });
+
 const SQL_1_INIT: &str = include_str!("../sql/init.sql");
 
 /// Static service identity used by registration and drift tests.
@@ -173,8 +197,8 @@ pub fn print(section: Option<String>) -> anyhow::Result<()> {
         pg_roles: PG_ROLES,
         policies: POLICIES,
         relations: &[],
-        event_triggers: &[],
-        schedules: &[],
+        event_triggers: EVENT_TRIGGERS.as_slice(),
+        schedules: SCHEDULES,
         audit_findings: None,
         service_actions: None,
         m2m_grants: Some(M2M_GRANTS),

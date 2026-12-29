@@ -12,7 +12,13 @@ mod auth;
 #[allow(dead_code)]
 mod config;
 #[allow(dead_code)]
+mod consumers;
+#[allow(dead_code)]
 mod handlers;
+#[allow(dead_code)]
+mod notify;
+#[allow(dead_code)]
+mod offers_store;
 #[allow(dead_code)]
 mod openapi;
 #[allow(dead_code)]

@@ -3,8 +3,9 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Lend8:Offers
 // SPDX-License-Identifier: Apache-2.0
 
-//! Lend8:Offers HTTP handlers - received and posted offers and status
-//! settlement (`DESIGN.md` §4).
+//! Lend8:Offers HTTP handlers - the full offer (contacts, rate composition,
+//! types), the posted and received collections and status settlement
+//! (`DESIGN.md` §4).
 
 use std::sync::Arc;
 
@@ -44,6 +45,66 @@ pub struct HealthBuild {
     pub build: String,
 }
 
+/// One contact block on an offer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct Contact {
+    /// Contact name.
+    pub name: Option<String>,
+    /// Contact business.
+    pub business: Option<String>,
+    /// Contact email.
+    pub email: Option<String>,
+    /// Contact phone.
+    pub phone: Option<String>,
+}
+
+/// The broker and lender contacts on an offer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct Contacts {
+    /// Broker contact.
+    pub broker: Contact,
+    /// Lender contact.
+    pub lender: Contact,
+}
+
+/// The rate composition of an offer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct Rates {
+    /// Interest rate.
+    pub interest: Option<f64>,
+    /// Discount.
+    pub discount: Option<f64>,
+    /// Premium.
+    pub premium: Option<f64>,
+    /// Buy-down.
+    pub buy_down: Option<f64>,
+    /// Net rate.
+    pub net: Option<f64>,
+    /// Variable-to-prime component.
+    pub variable_to_prime: Option<f64>,
+    /// Lender percentage.
+    pub lender_percentage: Option<f64>,
+    /// Lender amount.
+    pub lender_amount: Option<f64>,
+}
+
+/// The term and rate typing of an offer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct Types {
+    /// Term length.
+    pub term: Option<f64>,
+    /// Term type (`Fixed` or `Variable`).
+    pub term_type: Option<String>,
+    /// Rate type (`Open`, `Closed` or `Convertible`).
+    pub rate_type: Option<String>,
+    /// Payment frequency.
+    pub frequency: Option<String>,
+    /// Compounding period.
+    pub compounded_period: Option<String>,
+    /// Amortization in years.
+    pub amortization: Option<i32>,
+}
+
 /// A mortgage offer as returned by the reads.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OfferView {
@@ -57,22 +118,16 @@ pub struct OfferView {
     pub broker_id: Uuid,
     /// Offer status.
     pub status: String,
-    /// Term length in years.
-    pub term_years: i32,
-    /// Rate type.
-    pub rate_type: String,
-    /// Payment frequency.
-    pub frequency: String,
-    /// Amortization length in years.
-    pub amortization_years: i32,
-    /// Interest rate.
-    pub interest_rate: f64,
-    /// Net rate.
-    pub net_rate: f64,
-    /// Broker contact name.
-    pub broker_contact_name: Option<String>,
-    /// Broker contact email.
-    pub broker_contact_email: Option<String>,
+    /// Broker and lender contacts.
+    pub contacts: Contacts,
+    /// Rate composition.
+    pub rates: Rates,
+    /// Term and rate typing.
+    pub types: Types,
+    /// Offer notes.
+    pub notes: String,
+    /// When the offer stops being active.
+    pub stop_on: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// An offer create body.
@@ -84,26 +139,23 @@ pub struct OfferBody {
     pub lender_id: Uuid,
     /// The broker who receives the offer.
     pub broker_id: Uuid,
-    /// Term length in years.
-    pub term_years: i32,
-    /// Rate type.
-    pub rate_type: String,
-    /// Payment frequency.
-    pub frequency: String,
-    /// Amortization length in years.
-    pub amortization_years: i32,
-    /// Interest rate.
-    pub interest_rate: f64,
-    /// Net rate.
-    pub net_rate: f64,
-    /// Lender contact name.
-    pub lender_contact_name: Option<String>,
-    /// Lender contact email.
-    pub lender_contact_email: Option<String>,
-    /// Broker contact name.
-    pub broker_contact_name: Option<String>,
-    /// Broker contact email.
-    pub broker_contact_email: Option<String>,
+    /// Broker and lender contacts.
+    pub contacts: Option<Contacts>,
+    /// Rate composition.
+    pub rates: Option<Rates>,
+    /// Term and rate typing.
+    pub types: Option<Types>,
+    /// Offer notes.
+    pub notes: Option<String>,
+    /// When the offer stops being active.
+    pub stop_on: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// An offer status change body.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct StatusBody {
+    /// The next offer status.
+    pub status: String,
 }
 
 /// A settle body.
@@ -136,22 +188,50 @@ pub const OFFER_STATUSES: &[&str] = &["active", "accepted", "declined", "expired
 /// Terminal offer statuses.
 pub const OFFER_TERMINAL: &[&str] = &["accepted", "declined", "expired", "cancelled"];
 
+/// Whether a transition from `from` to `to` is allowed.
+///
+/// An active offer may settle to any terminal status; a terminal status is
+/// final.
+pub fn can_transition(from: &str, to: &str) -> bool {
+    if OFFER_TERMINAL.contains(&from) {
+        return false;
+    }
+    from == "active" && OFFER_TERMINAL.contains(&to)
+}
+
 /// Validate an offer create body.
 pub fn validate_offer(body: &OfferBody) -> Result<(), String> {
-    if body.term_years <= 0 {
-        return Err("term_years must be positive".into());
+    let rates = body.rates.clone().unwrap_or_default();
+    if let Some(interest) = rates.interest {
+        if interest < 0.0 {
+            return Err("interest must not be negative".into());
+        }
     }
-    if body.amortization_years <= 0 {
-        return Err("amortization_years must be positive".into());
+    if let Some(net) = rates.net {
+        if net < 0.0 {
+            return Err("net must not be negative".into());
+        }
     }
-    if body.interest_rate < 0.0 || body.net_rate < 0.0 {
-        return Err("interest_rate and net_rate must not be negative".into());
+    let types = body.types.clone().unwrap_or_default();
+    if let Some(term) = types.term {
+        if term <= 0.0 {
+            return Err("term must be positive".into());
+        }
     }
-    if body.rate_type.trim().is_empty() {
-        return Err("rate_type is required".into());
+    if let Some(amortization) = types.amortization {
+        if amortization <= 0 {
+            return Err("amortization must be positive".into());
+        }
     }
-    if body.frequency.trim().is_empty() {
-        return Err("frequency is required".into());
+    if let Some(rate_type) = types.rate_type.as_deref() {
+        if rate_type.trim().is_empty() {
+            return Err("rate_type must not be empty".into());
+        }
+    }
+    if let Some(frequency) = types.frequency.as_deref() {
+        if frequency.trim().is_empty() {
+            return Err("frequency must not be empty".into());
+        }
     }
     Ok(())
 }
@@ -184,35 +264,35 @@ pub async fn create_offer(
     let a = authorize(&state, &headers, "lend8:offers:offers:write").await?;
     validate_offer(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     let id = Uuid::new_v4();
+    let contacts = serde_json::to_value(body.contacts.clone().unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let rates = serde_json::to_value(body.rates.clone().unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let types = serde_json::to_value(body.types.clone().unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let notes = body.notes.clone().unwrap_or_default();
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context(&mut conn, a.env_id())
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
         "INSERT INTO offers.offers \
-         (id, env_id, mortgage_id, lender_id, broker_id, status, term_years, rate_type, \
-          frequency, amortization_years, interest_rate, net_rate, lender_contact_name, \
-          lender_contact_email, broker_contact_name, broker_contact_email) \
-         VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
-         RETURNING id, mortgage_id, lender_id, broker_id, status, term_years, rate_type, \
-                   frequency, amortization_years, interest_rate, net_rate, \
-                   broker_contact_name, broker_contact_email",
+         (id, env_id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, \
+          notes, stop_on) \
+         VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10) \
+         RETURNING id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, \
+                   notes, stop_on",
     )
     .bind(id)
     .bind(a.env_id())
     .bind(body.mortgage_id)
     .bind(body.lender_id)
     .bind(body.broker_id)
-    .bind(body.term_years)
-    .bind(body.rate_type.trim())
-    .bind(body.frequency.trim())
-    .bind(body.amortization_years)
-    .bind(body.interest_rate)
-    .bind(body.net_rate)
-    .bind(&body.lender_contact_name)
-    .bind(&body.lender_contact_email)
-    .bind(&body.broker_contact_name)
-    .bind(&body.broker_contact_email)
+    .bind(&contacts)
+    .bind(&rates)
+    .bind(&types)
+    .bind(notes.trim())
+    .bind(body.stop_on)
     .fetch_one(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -232,6 +312,8 @@ pub async fn create_offer(
         "lender_id": body.lender_id,
         "broker_id": body.broker_id,
         "status": "active",
+        "broker_email": body.contacts.as_ref().and_then(|c| c.broker.email.clone()),
+        "lender_email": body.contacts.as_ref().and_then(|c| c.lender.email.clone()),
     });
     sentin8::bus::outbox::insert_outbox_row(
         &mut *conn,
@@ -258,6 +340,28 @@ pub async fn create_offer(
         .map_err(err_db)?;
 
     conn.commit().await.map_err(err_db)?;
+
+    // Notify the broker that a lender posted an offer. Bounded and non-fatal.
+    if let Some(http) = state.config.notify_http.as_ref() {
+        let broker_email = body.contacts.as_ref().and_then(|c| c.broker.email.clone());
+        let rate = body.rates.as_ref().and_then(|r| r.net).unwrap_or_default();
+        let subject = "A lender posted an offer on your deal";
+        let message = format!(
+            "A lender posted an offer with a net rate of {rate}% on your deal. Review it on the marketplace."
+        );
+        let _ = crate::notify::send_notice(
+            http,
+            &state.config.sentin8_post_url,
+            a.env_id(),
+            Some(body.broker_id),
+            broker_email.as_deref(),
+            subject,
+            &message,
+            "offer_posted",
+        )
+        .await;
+    }
+
     Ok(Json(row_to_offer(row)))
 }
 
@@ -288,9 +392,8 @@ pub async fn list_offers(
         .map_err(err_db)?;
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let rows = sqlx::query(
-        "SELECT id, mortgage_id, lender_id, broker_id, status, term_years, rate_type, \
-                frequency, amortization_years, interest_rate, net_rate, \
-                broker_contact_name, broker_contact_email \
+        "SELECT id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, \
+                notes, stop_on \
          FROM offers.offers WHERE env_id = $1 \
            AND ($2::UUID IS NULL OR mortgage_id = $2) \
            AND ($3::TEXT IS NULL OR status = $3) \
@@ -339,9 +442,8 @@ pub async fn list_posted_offers(
         .map_err(err_db)?;
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let rows = sqlx::query(
-        "SELECT id, mortgage_id, lender_id, broker_id, status, term_years, rate_type, \
-                frequency, amortization_years, interest_rate, net_rate, \
-                broker_contact_name, broker_contact_email \
+        "SELECT id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, \
+                notes, stop_on \
          FROM offers.offers WHERE env_id = $1 \
            AND ($2::UUID IS NULL OR lender_id = $2) \
            AND ($3::TEXT IS NULL OR status = $3) \
@@ -386,9 +488,8 @@ pub async fn list_received_offers(
         .map_err(err_db)?;
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let rows = sqlx::query(
-        "SELECT id, mortgage_id, lender_id, broker_id, status, term_years, rate_type, \
-                frequency, amortization_years, interest_rate, net_rate, \
-                broker_contact_name, broker_contact_email \
+        "SELECT id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, \
+                notes, stop_on \
          FROM offers.offers WHERE env_id = $1 \
            AND ($2::UUID IS NULL OR broker_id = $2) \
            AND ($3::TEXT IS NULL OR status = $3) \
@@ -434,9 +535,8 @@ pub async fn get_offer(
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
-        "SELECT id, mortgage_id, lender_id, broker_id, status, term_years, rate_type, \
-                frequency, amortization_years, interest_rate, net_rate, \
-                broker_contact_name, broker_contact_email \
+        "SELECT id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, \
+                notes, stop_on \
          FROM offers.offers WHERE env_id = $1 AND id = $2",
     )
     .bind(a.env_id())
@@ -449,6 +549,122 @@ pub async fn get_offer(
         return Err((StatusCode::NOT_FOUND, "offer not found".into()));
     };
     Ok(Json(row_to_offer(row)))
+}
+
+/// Move one offer to a new status.
+///
+/// The transition is checked against the offer matrix (`active` -> a terminal
+/// status); the status change is mirrored to the received view through
+/// `lend8:offers:offer:status` in the outbox.
+///
+/// # Errors
+/// Returns `404` when the offer does not exist, `409` for an invalid
+/// transition, `400` for an unknown status, `403` without the write scope.
+#[utoipa::path(
+    post,
+    path = "/v1/offers/{id}/status",
+    params(("id" = Uuid, Path, description = "Offer identifier")),
+    request_body = StatusBody,
+    responses(
+        (status = 200, description = "Updated offer", body = OfferView),
+        (status = 400, description = "Unknown status"),
+        (status = 404, description = "Offer not found"),
+        (status = 409, description = "Invalid transition"),
+        (status = 403, description = "Missing lend8:offers:offers:write")
+    ),
+    security(("lend8:offers:offers:write" = [])),
+    tag = "offers"
+)]
+pub async fn set_offer_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<StatusBody>,
+) -> Result<Json<OfferView>, (StatusCode, String)> {
+    let a = authorize(&state, &headers, "lend8:offers:offers:write").await?;
+    let next = body.status.trim();
+    if !OFFER_STATUSES.contains(&next) {
+        return Err((StatusCode::BAD_REQUEST, format!("unknown status: {next}")));
+    }
+    let mut conn = state.pool.begin().await.map_err(err_db)?;
+    set_tenant_context(&mut conn, a.env_id())
+        .await
+        .map_err(err_db)?;
+    let row = sqlx::query(
+        "SELECT status FROM offers.offers WHERE env_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(a.env_id())
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(err_db)?;
+    let Some(row) = row else {
+        return Err((StatusCode::NOT_FOUND, "offer not found".into()));
+    };
+    let current: String = row.get("status");
+    if !can_transition(&current, next) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("cannot move an offer from {current} to {next}"),
+        ));
+    }
+    let updated = sqlx::query(
+        "UPDATE offers.offers SET status = $3, updated_at = now() \
+         WHERE env_id = $1 AND id = $2 \
+         RETURNING id, mortgage_id, lender_id, broker_id, status, contacts, rates, types, \
+                   notes, stop_on",
+    )
+    .bind(a.env_id())
+    .bind(id)
+    .bind(next)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(err_db)?;
+
+    sqlx::query(
+        "INSERT INTO offers.offer_status_history (env_id, offer_id, status) VALUES ($1, $2, $3)",
+    )
+    .bind(a.env_id())
+    .bind(id)
+    .bind(next)
+    .execute(&mut *conn)
+    .await
+    .map_err(err_db)?;
+
+    let payload = serde_json::json!({
+        "offer_id": id,
+        "mortgage_id": updated.get::<Uuid, _>("mortgage_id"),
+        "broker_id": updated.get::<Uuid, _>("broker_id"),
+        "lender_id": updated.get::<Uuid, _>("lender_id"),
+        "from": current,
+        "to": next,
+    });
+    sentin8::bus::outbox::insert_outbox_row(
+        &mut *conn,
+        a.env_id(),
+        "offers",
+        "lend8:offers:offer:status",
+        &payload,
+    )
+    .await
+    .map_err(|_| err_db(()))?;
+
+    let audit = sentin8::audit::AuditEvent::builder()
+        .service("lend8:offers")
+        .action(sentin8::audit::AuditAction::Update)
+        .resource("offer", id.to_string())
+        .actor(a.subject(), "user")
+        .tenant(sentin8::config::SYSTEM_ORG_ID, a.env_id())
+        .correlation_id(String::new())
+        .message("offer status changed")
+        .details(payload)
+        .build();
+    sentin8::audit::journal_insert(&mut *conn, &audit)
+        .await
+        .map_err(err_db)?;
+
+    conn.commit().await.map_err(err_db)?;
+    Ok(Json(row_to_offer(updated)))
 }
 
 /// Settle every active offer on a deal to a terminal status.
@@ -533,22 +749,89 @@ pub async fn settle_offers(
     })))
 }
 
+/// Internal schedule entry point - the offer expiry sweep.
+///
+/// Every active offer whose stop date is more than a day in the past moves to
+/// `expired` and writes `lend8:offers:offer:expired` per offer.
+///
+/// # Errors
+/// Returns `403` when the caller lacks the write scope.
+#[utoipa::path(
+    post,
+    path = "/v1/internal/schedules/run",
+    request_body = serde_json::Value,
+    responses(
+        (status = 200, description = "Schedule acknowledged"),
+        (status = 403, description = "Missing lend8:offers:offers:write")
+    ),
+    security(("lend8:offers:offers:write" = [])),
+    tag = "offers"
+)]
+pub async fn run_schedule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let a = authorize(&state, &headers, "lend8:offers:offers:write").await?;
+    let schedule_type = body["schedule_type"]
+        .as_str()
+        .unwrap_or("offer-expiry")
+        .to_string();
+    let mut conn = state.pool.begin().await.map_err(err_db)?;
+    set_tenant_context(&mut conn, a.env_id())
+        .await
+        .map_err(err_db)?;
+    let expired = sqlx::query(
+        "UPDATE offers.offers SET status = 'expired', updated_at = now() \
+         WHERE env_id = $1 AND status = 'active' \
+           AND stop_on IS NOT NULL AND stop_on < now() - interval '1 day' \
+         RETURNING id, mortgage_id",
+    )
+    .bind(a.env_id())
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(err_db)?;
+    for row in &expired {
+        let id: Uuid = row.get("id");
+        let mortgage_id: Uuid = row.get("mortgage_id");
+        let payload = serde_json::json!({
+            "offer_id": id,
+            "mortgage_id": mortgage_id,
+            "to": "expired",
+        });
+        sentin8::bus::outbox::insert_outbox_row(
+            &mut *conn,
+            a.env_id(),
+            "offers",
+            "lend8:offers:offer:expired",
+            &payload,
+        )
+        .await
+        .map_err(|_| err_db(()))?;
+    }
+    conn.commit().await.map_err(err_db)?;
+    Ok(Json(serde_json::json!({
+        "schedule_type": schedule_type,
+        "expired": expired.len(),
+    })))
+}
+
 /// Map an offer row into its wire view.
 fn row_to_offer(row: sqlx::postgres::PgRow) -> OfferView {
+    let contacts: serde_json::Value = row.get("contacts");
+    let rates: serde_json::Value = row.get("rates");
+    let types: serde_json::Value = row.get("types");
     OfferView {
         id: row.get("id"),
         mortgage_id: row.get("mortgage_id"),
         lender_id: row.get("lender_id"),
         broker_id: row.get("broker_id"),
         status: row.get("status"),
-        term_years: row.get("term_years"),
-        rate_type: row.get("rate_type"),
-        frequency: row.get("frequency"),
-        amortization_years: row.get("amortization_years"),
-        interest_rate: row.get("interest_rate"),
-        net_rate: row.get("net_rate"),
-        broker_contact_name: row.get("broker_contact_name"),
-        broker_contact_email: row.get("broker_contact_email"),
+        contacts: serde_json::from_value(contacts).unwrap_or_default(),
+        rates: serde_json::from_value(rates).unwrap_or_default(),
+        types: serde_json::from_value(types).unwrap_or_default(),
+        notes: row.get("notes"),
+        stop_on: row.get("stop_on"),
     }
 }
 
@@ -611,16 +894,22 @@ mod tests {
             mortgage_id: Uuid::new_v4(),
             lender_id: Uuid::new_v4(),
             broker_id: Uuid::new_v4(),
-            term_years: 5,
-            rate_type: "fixed".into(),
-            frequency: "monthly".into(),
-            amortization_years: 25,
-            interest_rate: 4.5,
-            net_rate: 4.25,
-            lender_contact_name: None,
-            lender_contact_email: None,
-            broker_contact_name: None,
-            broker_contact_email: None,
+            contacts: None,
+            rates: Some(Rates {
+                interest: Some(4.5),
+                net: Some(4.25),
+                ..Default::default()
+            }),
+            types: Some(Types {
+                term: Some(5.0),
+                term_type: Some("Fixed".into()),
+                rate_type: Some("Closed".into()),
+                frequency: Some("Monthly".into()),
+                compounded_period: Some("Semi Annually".into()),
+                amortization: Some(25),
+            }),
+            notes: None,
+            stop_on: None,
         }
     }
 
@@ -632,28 +921,29 @@ mod tests {
     #[test]
     fn a_non_positive_term_is_refused() {
         let mut o = offer();
-        o.term_years = 0;
+        o.types.as_mut().unwrap().term = Some(0.0);
         assert!(validate_offer(&o).is_err());
     }
 
     #[test]
     fn a_negative_rate_is_refused() {
         let mut o = offer();
-        o.interest_rate = -0.1;
+        o.rates.as_mut().unwrap().interest = Some(-0.1);
         assert!(validate_offer(&o).is_err());
     }
 
     #[test]
     fn an_empty_rate_type_is_refused() {
         let mut o = offer();
-        o.rate_type = " ".into();
+        o.types.as_mut().unwrap().rate_type = Some(" ".into());
         assert!(validate_offer(&o).is_err());
     }
 
     #[test]
-    fn settle_requires_a_terminal_status() {
-        assert!(OFFER_TERMINAL.contains(&"declined"));
-        assert!(OFFER_TERMINAL.contains(&"cancelled"));
-        assert!(!OFFER_TERMINAL.contains(&"active"));
+    fn offer_transitions_follow_the_matrix() {
+        assert!(can_transition("active", "accepted"));
+        assert!(can_transition("active", "declined"));
+        assert!(!can_transition("active", "active"));
+        assert!(!can_transition("declined", "accepted"));
     }
 }

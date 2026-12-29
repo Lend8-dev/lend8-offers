@@ -20,6 +20,8 @@ use utoipa::OpenApi;
         handlers::list_posted_offers,
         handlers::list_received_offers,
         handlers::settle_offers,
+        handlers::set_offer_status,
+        handlers::run_schedule,
         admin_ui::get_admin_ui,
         admin_ui::admin_overview,
         admin_ui::admin_offers,
@@ -28,8 +30,13 @@ use utoipa::OpenApi;
     ),
     components(schemas(
         handlers::HealthBuild,
+        handlers::Contact,
+        handlers::Contacts,
+        handlers::Rates,
+        handlers::Types,
         handlers::OfferView,
         handlers::OfferBody,
+        handlers::StatusBody,
         handlers::SettleBody,
     )),
     tags(
