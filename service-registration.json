@@ -1,0 +1,13 @@
+{
+  "vertical": "lend8",
+  "services": [
+    {
+      "service_type": "lend8:offers",
+      "telemetry_property": {
+        "slug": "offers",
+        "name": "Lend8:Offers Telemetry"
+      },
+      "exposure": "internal"
+    }
+  ]
+}
