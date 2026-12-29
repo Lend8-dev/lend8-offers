@@ -35,9 +35,14 @@ CREATE INDEX IF NOT EXISTS idx_offers_broker ON offers.offers (env_id, broker_id
 CREATE TABLE IF NOT EXISTS offers.offer_status_history (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
-    offer_id        UUID NOT NULL REFERENCES offers.offers (id) ON DELETE CASCADE,
+    offer_id        UUID NOT NULL,
     status          TEXT NOT NULL,
-    recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The offer is keyed by (env_id, id): the history row names its offer by
+    -- the same tenant-scoped pair, so the foreign key is tenant-consistent and
+    -- the row can never point at another environment's offer.
+    FOREIGN KEY (env_id, offer_id) REFERENCES offers.offers (env_id, id)
+        ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_offer_status_history_offer
     ON offers.offer_status_history (env_id, offer_id);
